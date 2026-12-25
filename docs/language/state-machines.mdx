@@ -232,6 +232,53 @@ immediately, and `run` is canceled the next time it waits. Prefer `become` in `r
 If the code in `run` throws an exception that it doesn't catch, the program ends,
 as with any other task.
 
+## Timeouts
+
+A state can change by itself after some time. `after` takes the time as `sleep`
+does. When the time is over, and the machine is still in the state, its code is
+executed as an event:
+
+<!-- RESET CODE -->
+
+```
+statemachine Light:
+  press -> none:
+  is-on -> bool: return false
+
+  initial state off:
+    press: become on
+
+  state on:
+    is-on: return true
+    press: become on  // Starts the time again.
+    after --ms=200: become off
+
+main:
+  light := Light
+  light.press
+  sleep --ms=100
+  light.press
+  light.await: not light.is-on
+  print "The light was on for more than 300 ms."
+```
+
+- The time starts when the state is entered, after `enter`. The timer is stopped
+  when the state is left.
+- The units are `--h`, `--m`, `--s`, `--ms` and `--us`. They can be combined, as in
+  `after --s=1 --ms=500:`.
+- The time can be an expression in parentheses. It is evaluated when the state is
+  entered, and can use the fields of the state:
+  `after --ms=(100 * attempt): become connecting (attempt + 1)`.
+- A state can have one `after`. For a second time, use an outer state: its timer
+  keeps running while the machine changes between its inner states.
+- Without a `become`, the code of `after` is executed once.
+
+A state that waits with `after` doesn't need a task: all timers of a program share
+one. Use `run` if the state has work to do while it waits.
+
+As with a task, the program keeps running as long as a timer is active, and an
+exception that the code of `after` doesn't catch ends the program.
+
 ## Tasks and `await`
 
 The machine handles one event at a time. If a task calls a method while a
@@ -294,6 +341,7 @@ main:
 - `become` can't be used in lambdas, in `leave`, or in methods that return a value.
 - There can only be one `become` in an event.
 - `enter` and `leave` can't use `await`.
+- The time of `after` can use neither `await` nor `become`.
 - The constructor of the machine can't call events that depend on the state, because
   the machine isn't in its initial state yet.
 - If inner states override a method that has parameters with default values, the
