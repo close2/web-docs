@@ -122,6 +122,11 @@ main:
 The ESP32 will go to sleep for three minutes, or wake up if it
 registers a touch on pin 32.
 
+## Running code during deep sleep
+The original ESP32 has a second processor that can count pulses or read sensors
+while the main processor is in deep sleep. See the
+[Ultra-low-power coprocessor](/tutorials/hardware/ulp) tutorial.
+
 ## Power consumption
 When the ESP32 is in deep sleep it only consumes about 10µA. However,
 this assumes that no other components are drawing any power. There are

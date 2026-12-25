@@ -1,0 +1,191 @@
+# Ultra-low-power coprocessor
+The original ESP32 has a small second processor, the ultra-low-power
+coprocessor (ULP). It continues to run while the main processor is in
+[deep sleep](/tutorials/hardware/deepsleep). It can count pulses, supervise a
+voltage, or read a sensor, and only wake the main processor when that is
+necessary.
+
+This tutorial shows how to write a program for the ULP in Toit. We count how
+often a button is pressed while the ESP32 is in deep sleep, and wake it up
+after ten presses.
+
+<Note>
+
+The ULP is only supported on the original ESP32. Other chips, like the ESP32-S3
+or the ESP32-C6, have different coprocessors that aren't supported yet.
+
+</Note>
+
+## Prerequisites
+We assume that you have set up your development environment as described
+in [the IDE tutorial](/tutorials/setup/ide).
+
+We also assume that you are familiar with running Toit programs with Jaguar.
+If not, have a look at the [Hello world](/tutorials/setup/firstprogram) tutorial.
+
+You should have done the [Button](/tutorials/hardware/button) and
+[Deep sleep](/tutorials/hardware/deepsleep) tutorials before this one.
+
+## Firmware
+The ULP needs some memory that must be reserved when the firmware is built. Use
+the `esp32-ulp` firmware, which does that:
+
+```shell
+jag flash esp32-ulp
+```
+
+With a different firmware the programs of this tutorial throw
+`ULP_UNSUPPORTED`.
+
+## Setup
+Connect one side of a button to pin 27, and the other side to ground. We
+use the internal pull-up resistor of the ESP32, so no other components are
+needed. The pin is 1 when the button isn't pressed, and 0 when it is pressed.
+
+If you don't have a button, you can also use a wire, and briefly connect pin
+27 to ground.
+
+Not all pins are connected to the ULP. You can use the pins 0, 2, 4, 12-15,
+25-27, and 32-39.
+
+## Counting
+Create a file `count.toit` with the following program:
+
+```toit
+import esp32
+import esp32.ulp
+import gpio
+
+PRESSES ::= ulp.Shared 0
+BUTTON ::= gpio.Pin 27 --input --pull-up
+
+main:
+  program := ulp.spawn --period=(Duration --ms=20)::
+    last := BUTTON.get
+    while true:
+      now := BUTTON.get
+      if last == 1 and now == 0:
+        PRESSES.value++
+        if PRESSES.value == 10: ulp.wake-main
+      last = now
+      ulp.yield
+
+  if program.error: print "Error: $program.error"
+  print "Number of presses: $PRESSES.value"
+
+  // Give Jaguar some time, so that it can still update the program.
+  sleep --ms=10_000
+
+  print "Going to sleep."
+  ulp.enable-wakeup
+  esp32.deep-sleep (Duration --m=10)
+```
+
+After a deep sleep the ESP32 starts again from the beginning, and only runs
+programs that are installed as [containers](/tutorials/containers). We thus
+have to install the program:
+
+```shell
+jag container install count count.toit
+```
+
+Run `jag monitor` to see the output, wait until the program goes to sleep, and
+press the button. After the tenth press the ESP32 wakes up, and prints the
+number of presses.
+
+### How it works
+The code in the block of `ulp.spawn` runs on the ULP. Everything else runs on
+the main processor.
+
+* `ulp.yield` switches the ULP off until the next period starts, which is after
+  20ms in our example. Then the program continues after the `ulp.yield`. All
+  variables keep their values. A mechanical button often bounces for a few
+  milliseconds. Since we only look every 20ms, this rarely matters here.
+* `PRESSES` is a variable that both processors can use. It must be stored
+  in a global.
+* `BUTTON` is a normal pin. The main processor and the ULP can both use it at
+  the same time.
+* `ulp.wake-main` wakes the main processor. This only works if it called
+  `ulp.enable-wakeup` before going to sleep.
+
+When the ESP32 wakes up, it runs `main` again and reaches the same `ulp.spawn`.
+The program is still running on the ULP at this point. The `ulp.spawn` detects
+this, and doesn't start the program again. This is why the counter isn't reset
+to 0.
+
+If you change the program, then `ulp.spawn` throws `ALREADY_IN_USE`, as a
+different program is still running on the ULP. Disconnect the power, or
+call `ulp.stop` before `ulp.spawn` once.
+
+## Supervising a voltage
+The ULP can also measure voltages. The following program measures the voltage at
+pin 34 once per second, and wakes the main processor if it falls below a
+threshold. See the [ADC](/tutorials/hardware/adc) tutorial for how to connect
+something to that pin.
+
+```toit
+import esp32
+import esp32.ulp
+
+SENSOR ::= ulp.Adc 34
+LEVEL ::= ulp.Shared 0
+THRESHOLD ::= 1500
+
+main:
+  program := ulp.spawn --period=(Duration --s=1)::
+    was-low := false
+    while true:
+      // The average of 8 measurements.
+      sum := 0
+      8.repeat: sum += SENSOR.get
+      LEVEL.value = sum >> 3
+      is-low := LEVEL.value < THRESHOLD
+      if is-low and not was-low: ulp.wake-main
+      was-low = is-low
+      ulp.yield
+
+  if program.error: print "Error: $program.error"
+  print "Level: $LEVEL.value"
+
+  // Give Jaguar some time, so that it can still update the program.
+  sleep --ms=10_000
+
+  ulp.enable-wakeup
+  esp32.deep-sleep (Duration --h=1)
+```
+
+The result of `SENSOR.get` is the raw value of the converter. It is between 0 and
+4095, and isn't calibrated. Print the level for a few known voltages to find a
+good threshold.
+
+## Limits
+The ULP is a very simple processor. The compiler reports an error if a program
+uses something that isn't available there.
+
+* Integers have 16 bits and must be between -32768 and 32767. If a result
+  doesn't fit, the program stops and wakes the main processor. `program.error`
+  then contains the file and the line.
+* There are no multiplications and divisions. Shifts like `sum >> 3` work if
+  they shift by a constant.
+* There are no strings, lists, or objects, other than the ones of the `ulp`
+  library and pins.
+* You can call global functions, but they must not be recursive.
+* The program and its variables must fit into 2KB. The counter above needs
+  about 300 bytes.
+
+There can only be one program on the ULP. It continues to run until `ulp.stop` is
+called, until there is an error, or until the ESP32 loses power. This is also
+true if the container that started it is uninstalled.
+
+The ULP can also read sensors over I2C. See the [documentation of the
+library](https://libs.toit.io/esp32/ulp/library-summary) for an example and all
+details.
+
+## Power consumption
+The ULP needs very little power, but more than an ESP32 that only sleeps. It is
+only active until it reaches `ulp.yield`, so choose a period that is as long as
+possible.
+
+According to the data sheet, an ESP32 in deep sleep needs about 10µA. If the ULP
+is active for 1% of the time to read the ADC, it needs about 100µA. As with a
+normal deep sleep, many boards have other components that need much more.

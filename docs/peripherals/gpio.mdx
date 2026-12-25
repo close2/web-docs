@@ -141,6 +141,12 @@ If a Pin is configured as input with pull-up/pull-down, it automatically disable
 
 </Note>
 
+## Pins and deep sleep
+
+The state of a pin is normally lost when the ESP32 goes to deep sleep. On the original ESP32, a pin can be used by a program
+on the [ultra-low-power coprocessor](/tutorials/hardware/ulp), which continues to run during deep sleep. The main processor
+can use the same `Pin` object while that program is running.
+
 ## ADC
 
 The ADC (analog-to-digital converter) can be used by importing `gpio.adc`:
