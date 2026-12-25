@@ -97,6 +97,8 @@ items:
             path: /language/bitmask
           - name: Tasks
             path: /language/tasks
+          - name: State machines
+            path: /language/state-machines
           - name: Exception handling
             path: /language/exceptions
       - name: SDK

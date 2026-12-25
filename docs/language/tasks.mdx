@@ -348,3 +348,6 @@ If the task has a deadline, for example because it runs inside `with-timeout`,
 ### Restrictions
 
 A monitor cannot have a super class, and monitors should not be extended.
+
+If the methods of a monitor mostly check in which state it is, consider a
+[state machine](/language/state-machines) instead.

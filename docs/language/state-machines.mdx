@@ -1,0 +1,299 @@
+# State machines
+
+This guide assumes you can read Toit [classes](/language/objects-constructors-inheritance-interfaces)
+and [tasks](/language/tasks). It explains how to write an object that behaves
+differently depending on its state.
+
+## Introduction
+
+Many drivers and protocols have states: a connection is closed, connecting, or
+online. Written as a normal class, this usually becomes a field with the current
+state, many `if`s, and fields that are only valid in some of the states. It is
+easy to forget one of the checks, or to forget to stop a timer when the state
+changes.
+
+A `statemachine` is a class where every state has its own code and its own
+fields:
+
+```
+statemachine Door:
+  // The events, and what happens by default.
+  open -> none: throw "NOT_ALLOWED"
+  close -> none:
+
+  initial state closed:
+    open: become opened
+
+  state opened:
+    enter: print "The light is on"
+    leave: print "The light is off"
+    close: become closed
+
+main:
+  door := Door
+  door.open   // Prints "The light is on".
+  door.close  // Prints "The light is off".
+  door.close  // Does nothing.
+```
+
+From the outside, a `statemachine` is a normal class. You create an object, and
+call its methods. The calls are the _events_ of the machine.
+
+- `state` declares a state.
+- `initial state` is the state in which the machine starts.
+- `become` changes the state.
+
+These words are only keywords inside of a `statemachine`, and only where they
+have a special meaning. A method can still be called `state`.
+
+## Events
+
+The methods of the machine declare the events, and what happens if a state
+doesn't handle them. In the example above, opening an open door is an error, and
+closing a closed door is ignored.
+
+If every state has to handle an event, declare it as `abstract`. The compiler
+then reports the states that don't have it.
+
+A state doesn't repeat the types of the parameters, or the return type. They are
+the same as in the declaration.
+
+<!-- RESET CODE -->
+
+```
+statemachine Lamp:
+  abstract is-on -> bool
+  /** Sets the brightness in percent. */
+  dim percent/int -> none:
+
+  initial state off:
+    is-on: return false
+    dim percent: if percent > 0: become on percent
+
+  state on brightness/int:
+    is-on: return true
+    dim percent:
+      if percent == 0: become off
+      brightness = percent
+
+main:
+  lamp := Lamp
+  lamp.dim 30
+  print lamp.is-on  // => true
+```
+
+A `statemachine` can also have fields, constructors, and methods that don't
+depend on the state. The states can use them directly.
+
+## Fields of states
+
+The parameters of a state, such as `brightness` in the last example, are its
+fields. They only exist while the machine is in this state. You can't enter the
+state without giving them a value, and you can't use them in a different state.
+
+A state can also declare fields in its body. They get their value each time the
+state is entered:
+
+<!-- RESET CODE -->
+
+```
+statemachine Login:
+  try-password password/string -> none:
+  is-locked -> bool: return false
+
+  initial state waiting:
+    attempts := 0
+
+    try-password password:
+      if password == "swordfish": become logged-in
+      attempts++
+      if attempts == 3: become locked
+
+  state logged-in:
+  state locked:
+    is-locked: return true
+
+main:
+  login := Login
+  3.repeat: login.try-password "guess"
+  print login.is-locked  // => true
+```
+
+## Changing the state
+
+`become` leaves the method, as `return` does. In the last example, no `else` or
+`return` is necessary after `become logged-in`.
+
+Then the machine changes its state:
+
+1. It runs `leave` of the old state.
+2. It runs `enter` of the new state.
+
+Whatever happens, `leave` is always executed when a state is left. It isn't
+interrupted by timeouts, or when the task is canceled. This makes it the right
+place to turn something off, or to close it.
+
+If the event throws an exception, the state doesn't change. If `enter` or `leave`
+throws, the machine still changes to the new state, and the caller gets the
+exception afterwards.
+
+`enter` can use `become` to continue with a different state immediately.
+
+## Work that takes time
+
+An event should be fast, because the machine handles one event at a time. Code
+that has to wait belongs in `run`. It is executed in its own task as long as the
+machine is in this state. When the state is left, `run` is canceled.
+
+<!-- RESET CODE -->
+
+```
+statemachine Blinker:
+  start -> none:
+  stop -> none:
+
+  initial state idle:
+    start: become blinking
+
+  state blinking:
+    stop: become idle
+    run:
+      while true:
+        print "on"
+        sleep --ms=100
+        print "off"
+        sleep --ms=100
+
+main:
+  blinker := Blinker
+  blinker.start
+  sleep --ms=350
+  blinker.stop
+```
+
+States without `run` don't need a task.
+
+`run` can change the state, too. This is useful for connections:
+
+<!-- RESET CODE -->
+
+```
+class Link:
+  close: print "closed"
+
+connect -> Link:
+  sleep --ms=10
+  return Link
+
+statemachine Connection:
+  open -> none:
+  close -> none:
+  is-online -> bool: return false
+  wait-online -> none: await: is-online
+
+  initial state offline:
+    open: become connecting 1
+
+  state connecting attempt/int:
+    close: become offline  // Also cancels `run`.
+    run:
+      link/Link? := null
+      exception := catch: link = connect
+      if exception:
+        sleep --ms=(100 * attempt)
+        become connecting (attempt + 1)
+      try:
+        become online link
+      finally: | is-exception _ |
+        // Somebody called `close` in the meantime.
+        if is-exception: critical-do --no-respect-deadline: link.close
+
+  state online link/Link:
+    is-online: return true
+    leave: link.close
+    close: become offline
+
+main:
+  connection := Connection
+  connection.open
+  with-timeout --ms=5_000: connection.wait-online
+  connection.close
+```
+
+While `run` is working, a different event can change the state. The `become` in
+`run` then throws `STATE_CHANGED`, or the task is canceled. If `run` has something
+that must be closed, as the `link` in this example, use `try` and `finally`.
+
+If the code in `run` throws an exception that it doesn't catch, the program ends,
+as with any other task.
+
+## Tasks and `await`
+
+The machine handles one event at a time. If a task calls a method while a
+different task is still in an event, it waits. The code in the states thus doesn't
+need a mutex.
+
+In contrast to [monitors](/language/tasks#writing-your-own-monitors), a method of
+the machine can call any other method of the machine. The call is part of the same
+event.
+
+As in monitors, `await: condition` waits until the condition is true. In the
+meantime, other tasks can call the machine. In the last example, `wait-online` uses
+this. The condition is evaluated again after each event. If a method of a state
+uses `await`, and the state is left in the meantime, then `await` throws
+`STATE_CHANGED`.
+
+## States in states
+
+States can contain other states. The outer state has what they have in common:
+
+<!-- RESET CODE -->
+
+```
+statemachine Player:
+  play -> none:
+  pause -> none:
+  stop -> none:
+
+  initial state stopped:
+    play: become playing
+
+  state active:
+    enter: print "Turn on the amplifier"
+    leave: print "Turn off the amplifier"
+    stop: become stopped
+
+    initial state playing:
+      pause: become paused
+
+    state paused:
+      play: become playing
+
+main:
+  player := Player
+  player.play
+  player.pause  // The amplifier stays on.
+  player.stop
+```
+
+- If a state doesn't handle an event, the outer state is asked, and then the
+  machine.
+- A change from one inner state to another one doesn't leave the outer state.
+- Inner states can use the fields and methods of the outer state.
+- `become active` enters the initial state of `active`.
+
+## Restrictions
+
+- A `statemachine` can implement interfaces, but it can't extend a class, use
+  mixins, or be extended.
+- `become` can't be used in lambdas, in `leave`, or in methods that return a value.
+- There can only be one `become` in an event.
+- `enter` and `leave` can't use `await`.
+
+## When not to use it
+
+- If the code just does one step after the other, a function in a task is simpler.
+  It can still use local variables, loops and exceptions.
+- Machines have a cost. The first `statemachine` adds about 2 KB of code to a
+  program, and each machine a bit more than a normal class. If you need very many
+  small objects, use a field for the state.
