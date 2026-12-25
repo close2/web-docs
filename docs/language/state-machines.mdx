@@ -43,8 +43,8 @@ call its methods. The calls are the _events_ of the machine.
 - `initial state` is the state in which the machine starts.
 - `become` changes the state.
 
-These words are only keywords inside of a `statemachine`, and only where they
-have a special meaning. A method can still be called `state`.
+These words are only keywords where they have a special meaning. A method or a
+variable can still be called `state`.
 
 ## Events
 
@@ -221,8 +221,13 @@ main:
 ```
 
 While `run` is working, a different event can change the state. The `become` in
-`run` then throws `STATE_CHANGED`, or the task is canceled. If `run` has something
-that must be closed, as the `link` in this example, use `try` and `finally`.
+`run` then throws `STATE_CHANGED`, or the task is canceled. The same is true if
+`run` calls an event of the machine. If `run` has something that must be closed, as
+the `link` in this example, use `try` and `finally`.
+
+Usually, `leave` is executed after the `finally` blocks of `run`. If `run` itself
+calls an event that changes the state, it is the other way round: the state changes
+immediately, and `run` is canceled the next time it waits. Prefer `become` in `run`.
 
 If the code in `run` throws an exception that it doesn't catch, the program ends,
 as with any other task.
@@ -289,6 +294,10 @@ main:
 - `become` can't be used in lambdas, in `leave`, or in methods that return a value.
 - There can only be one `become` in an event.
 - `enter` and `leave` can't use `await`.
+- The constructor of the machine can't call events that depend on the state, because
+  the machine isn't in its initial state yet.
+- If inner states override a method that has parameters with default values, the
+  method must be declared in the machine, not in the outer state.
 
 ## When not to use it
 
